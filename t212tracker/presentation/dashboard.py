@@ -13,6 +13,7 @@ import sqlite3
 import time
 
 from t212tracker.domain import predict, trends
+from t212tracker.domain.accounts import INR_ACCOUNTS, INR_SYM
 from t212tracker.domain.instruments import ALIASES, NAMES, symbol  # noqa: F401  (re-exported)
 from t212tracker.infrastructure import news_store
 
@@ -39,8 +40,8 @@ def esc(s):
     return html.escape(str(s))
 
 
-def money(v):
-    return f"{'+' if v >= 0 else '-'}{SYM}{abs(v):,.2f}"
+def money(v, sym=None):
+    return f"{'+' if v >= 0 else '-'}{sym or SYM}{abs(v):,.2f}"
 
 
 def plain(v, fmt="{:,.2f}"):
@@ -58,12 +59,12 @@ def direction(v):
     return "", ""
 
 
-def pl_cell(v, est=False):
+def pl_cell(v, est=False, sym=None):
     if v is None:
         return '<td class="na">n/a</td>'
     cls, icon = direction(v)
     prefix = "~" if est else ""  # estimate: the position size changed in this period
-    return f'<td class="{cls}" title="{"estimated from price move" if est else ""}">{prefix}{icon}{money(v)}</td>'
+    return f'<td class="{cls}" title="{"estimated from price move" if est else ""}">{prefix}{icon}{money(v, sym)}</td>'
 
 
 def period_start(p, now):
@@ -120,21 +121,28 @@ def load(c, uid, now):
                 estimated.add(label)
             else:
                 periods[label] = None
-        gbp_listed = is_gbp(ticker)
-        market = qty * price * (1 if gbp_listed else FX_GBP_PER_USD)  # current value, GBP
+        if acct in INR_ACCOUNTS:  # ICICI: prices and profit/loss are both in rupees
+            market, ccy = qty * price, INR_SYM
+        else:
+            gbp_listed = is_gbp(ticker)
+            market = qty * price * (1 if gbp_listed else FX_GBP_PER_USD)  # current value, GBP
+            ccy = SYM if gbp_listed else "$"
         holdings.append({
             "acct": acct, "ticker": ticker, "sym": sym, "name": NAMES.get(sym, sym), "qty": qty,
-            "ccy": SYM if gbp_listed else "$", "price": price, "ppl": ppl,
+            "ccy": ccy, "price": price, "ppl": ppl,
             "avg": avg, "periods": periods, "estimated": estimated,
-            "invested": market - ppl,  # cost in GBP = current value - profit/loss
+            "invested": market - ppl,  # cost in the account currency = current value - profit/loss
         })
     return holdings
 
 
-def history(c, uid):
-    """Total P&L across all snapshots taken at each poll, thinned to ~400 points."""
+def history(c, uid, inr=False):
+    """Total P&L across all snapshots taken at each poll, thinned to ~400 points.
+    Pound accounts by default; inr=True gives the rupee (ICICI) accounts instead."""
+    marks = ",".join("?" * len(INR_ACCOUNTS))
     rows = c.execute(
-        "SELECT ts, SUM(ppl) FROM snaps WHERE user_id=? GROUP BY ts ORDER BY ts", (uid,)
+        f"SELECT ts, SUM(ppl) FROM snaps WHERE user_id=? AND account {'' if inr else 'NOT '}IN ({marks})"
+        " GROUP BY ts ORDER BY ts", (uid, *INR_ACCOUNTS)
     ).fetchall()
     if len(rows) > 400:
         step = math.ceil(len(rows) / 400)
@@ -189,13 +197,14 @@ def nice_ticks(lo, hi, n=4):
     return ticks
 
 
-def compact(v):
-    sign = "-" if v < 0 else ""
+def compact(v, sym=None):
+    sign, sym = "-" if v < 0 else "", sym or SYM
     a = abs(v)
-    return f"{sign}{SYM}{a / 1000:g}K" if a >= 1000 else f"{sign}{SYM}{a:,.0f}"
+    return f"{sign}{sym}{a / 1000:g}K" if a >= 1000 else f"{sign}{sym}{a:,.0f}"
 
 
-def line_svg(points):
+def line_svg(points, sym=None, chart_id="pl-chart"):
+    sym = sym or SYM
     if len(points) < 2 or points[-1][0] == points[0][0]:
         return '<p class="note">Not enough history for a chart yet. It fills in as the tracker runs.</p>'
     W, H, L, R, T, B = 900, 280, 64, 24, 16, 30
@@ -215,7 +224,7 @@ def line_svg(points):
     for tv in nice_ticks(lo, hi):
         y = Y(tv)
         out.append(f'<line class="grid" x1="{L}" x2="{W - R}" y1="{y:.1f}" y2="{y:.1f}"/>')
-        out.append(f'<text class="axis" x="{L - 8}" y="{y + 4:.1f}" text-anchor="end">{compact(tv)}</text>')
+        out.append(f'<text class="axis" x="{L - 8}" y="{y + 4:.1f}" text-anchor="end">{compact(tv, sym)}</text>')
     y0 = Y(0)
     out.append(f'<line class="base" x1="{L}" x2="{W - R}" y1="{y0:.1f}" y2="{y0:.1f}"/>')
     pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in points)
@@ -223,7 +232,7 @@ def line_svg(points):
     out.append(f'<polyline class="line" points="{pts}"/>')
     out.append(
         f'<circle class="dot" cx="{X(x1):.1f}" cy="{Y(points[-1][1]):.1f}" r="5">'
-        f'<title>{money(points[-1][1])}</title></circle>'
+        f'<title>{money(points[-1][1], sym)}</title></circle>'
     )
     for t, anchor in ((x0, "start"), (x1, "end")):
         when = time.strftime("%d %b %H:%M", time.localtime(t))
@@ -236,7 +245,7 @@ def line_svg(points):
     # each point as [time, P&L, x, y] in chart units, so the script needs no chart maths of its own
     data = json.dumps([[t, round(v, 2), round(X(t), 1), round(Y(v), 1)] for t, v in points],
                       separators=(",", ":"))
-    return (f'<div class="chart" id="pl-chart" data-sym="{esc(SYM)}">{svg}'
+    return (f'<div class="chart" id="{chart_id}" data-sym="{esc(sym)}">{svg}'
             f'<div class="tip" aria-hidden="true"></div>'
             f'<script type="application/json" class="chart-data">{data}</script></div>')
 
@@ -276,33 +285,34 @@ def bars_svg(items):
     return f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="Profit or loss per fund">' + "".join(out) + "</svg>"
 
 
-def tile(label, v, sub="", signed=True):
+def tile(label, v, sub="", signed=True, sym=None):
     cls, icon = direction(v) if signed else ("", "")
     if v is None:
         value = "n/a"
     elif signed:
-        value = f"{icon}{money(v)}"
+        value = f"{icon}{money(v, sym)}"
     else:
-        value = f"{SYM}{v:,.2f}"
+        value = f"{sym or SYM}{v:,.2f}"
     return (f'<div class="tile"><div class="label">{esc(label)}</div>'
             f'<div class="value {cls}">{value}</div><div class="sub">{sub}</div></div>')
 
 
-def summary_table(groups, tot):
+def summary_table(groups, tot, sym=None):
     """groups: name -> holdings rows. tot: name -> (invested, value, unrealised)."""
+    SYM_ = sym or SYM
     head = "".join(f"<th>{esc(name)}</th>" for name in groups)
     body = []
     body.append('<tr><td class="name">Invested (cost)</td>'
-                + "".join(f"<td>{SYM}{tot[n][0]:,.2f}</td>" for n in groups) + "</tr>")
+                + "".join(f"<td>{SYM_}{tot[n][0]:,.2f}</td>" for n in groups) + "</tr>")
     body.append('<tr><td class="name">Current value</td>'
-                + "".join(f"<td>{SYM}{tot[n][1]:,.2f}</td>" for n in groups) + "</tr>")
+                + "".join(f"<td>{SYM_}{tot[n][1]:,.2f}</td>" for n in groups) + "</tr>")
     body.append('<tr><td class="name">Total P&amp;L (since purchase)</td>'
-                + "".join(pl_cell(tot[n][2]) for n in groups) + "</tr>")
+                + "".join(pl_cell(tot[n][2], sym=sym) for n in groups) + "</tr>")
     for label, _ in PERIODS:
         cells = []
         for rows in groups.values():
             v, missing = totals(rows)[label]
-            cell = pl_cell(v)
+            cell = pl_cell(v, sym=sym)
             if missing and v is not None:
                 cell = cell.replace("</td>", f' <small>({missing} n/a)</small></td>')
             cells.append(cell)
@@ -311,7 +321,7 @@ def summary_table(groups, tot):
             f'<tbody>{"".join(body)}</tbody></table>')
 
 
-def holdings_table(rows):
+def holdings_table(rows, sym=None):
     head = (
         '<tr><th class="name">Fund</th><th>Symbol</th><th>Qty</th><th>Avg price</th>'
         "<th>Price</th><th>Invested</th><th>Total P&amp;L</th>"
@@ -323,9 +333,9 @@ def holdings_table(rows):
             f'<tr><td class="name">{esc(r["name"])}</td><td><code>{esc(r["sym"])}</code></td>'
             f'<td>{plain(r["qty"], "{:,.4f}")}</td>'
             f'<td>{"n/a" if r["avg"] is None else r["ccy"] + format(r["avg"], ",.2f")}</td>'
-            f'<td>{r["ccy"]}{r["price"]:,.2f}</td><td>{SYM}{r["invested"]:,.2f}</td>'
-            + pl_cell(r["ppl"])
-            + "".join(pl_cell(r["periods"][label], label in r["estimated"]) for label, _ in PERIODS)
+            f'<td>{r["ccy"]}{r["price"]:,.2f}</td><td>{sym or SYM}{r["invested"]:,.2f}</td>'
+            + pl_cell(r["ppl"], sym=sym)
+            + "".join(pl_cell(r["periods"][label], label in r["estimated"], sym) for label, _ in PERIODS)
             + "</tr>"
         )
     return f'<table><thead>{head}</thead><tbody>{"".join(body)}</tbody></table>'
@@ -398,6 +408,8 @@ def hourly_changes(c, uid, first_day):
     days, prev = {}, None
     for row in rows:
         acct, ticker, hour, ts, qty, price, ppl = row
+        if acct in INR_ACCOUNTS:
+            continue  # rupee accounts have their own tab; the hourly view is in pounds
         if not prev or prev[:2] != (acct, ticker):
             prev = row
             continue
@@ -649,8 +661,8 @@ document.querySelectorAll("details[data-key]").forEach(d => {
 CHART_JS = r"""
 (() => {
 // Pointer on "Total profit / loss over time": shows date, P&L and the change on that day while the mouse moves.
-const box = document.getElementById("pl-chart");
-if (!box) return;
+for (const box of document.querySelectorAll(".chart[data-sym]")) chart(box);
+function chart(box) {
 const pts = JSON.parse(box.querySelector(".chart-data").textContent);  // [time, P&L, x, y]
 const svg = box.querySelector("svg"), tip = box.querySelector(".tip");
 const line = svg.querySelector(".cursor-line"), dot = svg.querySelector(".cursor-dot");
@@ -701,6 +713,7 @@ function move(e) {
 svg.addEventListener("pointermove", move);
 svg.addEventListener("pointerdown", move);
 svg.addEventListener("pointerleave", () => box.classList.remove("active"));
+}
 })();
 """
 
@@ -1247,12 +1260,56 @@ DEMO_BANNER = ('<div class="demo-banner" role="note"><strong>Demo account.</stro
                'are real news.</div>')
 
 
+def india_section(c, uid, rows, summ):
+    """The "India ₹" tab: ICICI holdings in rupees, with their own totals. Never mixed with pounds."""
+    sym = INR_SYM
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["acct"], []).append(r)
+    tot = {name: account_totals(g, summ.get(name)) for name, g in groups.items()}
+    invested, value, total_ppl = (sum(t[i] for t in tot.values()) for i in range(3))
+    combined = totals(rows)
+    hero_cls, hero_icon = direction(total_ppl)
+    hero_sub = (f"{total_ppl / invested * 100:+.1f}% on {sym}{invested:,.2f} invested"
+                if invested else "Invested amount not available yet")
+    tiles = "".join([
+        tile("Current value", value, "ICICI Direct", signed=False, sym=sym),
+        tile("Invested", invested, "cost of holdings", signed=False, sym=sym),
+        tile("Today", combined["Today"][0], "since local midnight", sym=sym),
+        tile("Last 7 days", combined["7 days"][0], sym=sym),
+        tile("Last 30 days", combined["30 days"][0], sym=sym),
+        tile("Last year", combined["1 year"][0], sym=sym),
+    ])
+    accounts = "".join(
+        f'<div class="card"><h2>{esc(name)} holdings</h2>{holdings_table(g, sym)}'
+        f'<p class="note">Prices from ICICI Direct, in rupees. Sorted by total profit or loss. "~" means the '
+        f'position was bought or sold in that period, so the figure is estimated from the price move.</p></div>'
+        for name, g in sorted(groups.items()))
+    return f"""<section class="hero">
+  <div class="label">Total profit / loss since purchase, ICICI Direct</div>
+  <div class="value {hero_cls}">{hero_icon}{money(total_ppl, sym)}</div>
+  <div class="sub">{hero_sub}</div>
+</section>
+<div class="tiles">{tiles}</div>
+<div class="card"><h2>Profit / loss by period</h2>{summary_table(groups, tot, sym)}
+<p class="note">Shown in rupees and never added to the pound totals on the other tabs. ICICI is checked
+during Indian market hours (09:15 to 16:00 IST, Monday to Friday).</p></div>
+<div class="card"><h2>Total profit / loss over time, ICICI Direct</h2>
+{line_svg(history(c, uid, inr=True), sym, "pl-chart-inr")}</div>
+{accounts}"""
+
+
 def render_page(c, uid, now=None):
     """The whole dashboard for one user as an HTML string, or None if they have no snapshots yet."""
     now = now or int(time.time())
-    holdings = load(c, uid, now)
-    if not holdings:
+    everything = load(c, uid, now)
+    if not everything:
         return None
+    holdings = [r for r in everything if r["acct"] not in INR_ACCOUNTS]  # pounds: every tab but India
+    india = [r for r in everything if r["acct"] in INR_ACCOUNTS]
+    india_html = india_section(c, uid, india, load_summary(c, uid)) if india else ""
+    if not holdings:
+        return render_india_only(c, uid, now, india_html)
     first = c.execute("SELECT MIN(ts) FROM snaps WHERE user_id=?", (uid,)).fetchone()[0]
     points = history(c, uid)
 
@@ -1317,6 +1374,7 @@ def render_page(c, uid, now=None):
   <button type="button" role="tab" id="tab-holdings" data-tab="holdings" aria-controls="panel-holdings" aria-selected="false" tabindex="-1">Holdings</button>
   <button type="button" role="tab" id="tab-trends" data-tab="trends" aria-controls="panel-trends" aria-selected="false" tabindex="-1">Trends</button>
   <button type="button" role="tab" id="tab-predict" data-tab="predict" aria-controls="panel-predict" aria-selected="false" tabindex="-1">Predict</button>
+{INDIA_TAB if india_html else ""}
 </div>
 
 <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
@@ -1355,8 +1413,43 @@ that day. A sale also lowers this line, because its profit is then realised and 
 <div role="tabpanel" id="panel-predict" aria-labelledby="tab-predict" hidden>
 {predict_html}
 </div>
+{india_panel(india_html, hidden=True)}
 </div>
 <script>{TABS_JS}{CHART_JS}{DETAILS_JS}</script>
 </body></html>
 """
     return page
+
+
+INDIA_TAB = ('<button type="button" role="tab" id="tab-india" data-tab="india" aria-controls="panel-india"'
+             ' aria-selected="false" tabindex="-1">India ₹</button>')
+
+
+def india_panel(india_html, hidden):
+    if not india_html:
+        return ""
+    attr = " hidden" if hidden else ""
+    return f'<div role="tabpanel" id="panel-india" aria-labelledby="tab-india"{attr}>\n{india_html}\n</div>'
+
+
+def render_india_only(c, uid, now, india_html):
+    """A user who has connected only ICICI Direct: the rupee tab on its own."""
+    first = c.execute("SELECT MIN(ts) FROM snaps WHERE user_id=?", (uid,)).fetchone()[0]
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>setTimeout(() => location.reload(), 60000);</script>
+<title>Investment tracker</title><style>{CSS}</style></head>
+<body><div class="wrap">
+<h1>Investment tracker</h1>
+<div class="meta">Updated {time.strftime('%d %b %Y %H:%M', time.localtime(now))}
+ · history since {time.strftime('%d %b %Y %H:%M', time.localtime(first))}
+ · refreshes every minute · P&amp;L from ICICI Direct, shown in {INR_SYM}</div>
+<div class="tabs" role="tablist" aria-label="Dashboard sections">
+{INDIA_TAB.replace('aria-selected="false" tabindex="-1"', 'aria-selected="true"')}
+</div>
+{india_panel(india_html, hidden=False)}
+</div>
+<script>{TABS_JS}{CHART_JS}</script>
+</body></html>
+"""

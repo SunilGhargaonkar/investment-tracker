@@ -4,7 +4,10 @@ import hmac
 import re
 import secrets
 
-ACCOUNTS = ("ISA", "INVEST")  # the two Trading 212 accounts the app tracks
+T212_ACCOUNTS = ("ISA", "INVEST")  # the two Trading 212 accounts the app tracks
+INR_ACCOUNTS = ("ICICI",)          # ICICI Direct (India): in rupees, never added to the GBP totals
+ACCOUNTS = T212_ACCOUNTS + INR_ACCOUNTS
+INR_SYM = "₹"
 
 USERNAME_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
 RESERVED_NAMES = {"login", "logout", "settings", "change-password", "healthz", "static", "admin", "api"}

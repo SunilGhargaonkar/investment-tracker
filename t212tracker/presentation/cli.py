@@ -7,7 +7,8 @@ and check notifications. Run on the server as the service user.
     python -m t212tracker.presentation.cli create-user alice        # default password Test@12345, changed at first login
     python -m t212tracker.presentation.cli reset-password alice     # back to the default, changed at next login
     python -m t212tracker.presentation.cli delete-user alice        # removes the user and all their data
-    python -m t212tracker.presentation.cli set-account alice ISA    # prompts for the key and secret, hidden
+    python -m t212tracker.presentation.cli set-account alice ISA    # prompts for the key and secret, hidden (ISA, INVEST or ICICI)
+    python -m t212tracker.presentation.cli set-icici-session alice  # paste today's ICICI session token (users can also log in from Settings)
     python -m t212tracker.presentation.cli set-topic alice          # prompts for the ntfy topic, hidden
     python -m t212tracker.presentation.cli test-push alice
     python -m t212tracker.presentation.cli import-env alice .env    # move keys already in .env into the database
@@ -24,6 +25,7 @@ import sys
 
 import requests
 
+from t212tracker.domain.accounts import T212_ACCOUNTS
 from t212tracker.infrastructure import crypto as vault
 from t212tracker.infrastructure import persistence as store
 
@@ -145,6 +147,18 @@ def cmd_set_account(args):
     print(f"Saved {args.account} for {args.username} (encrypted).")
 
 
+def cmd_set_icici_session(args):
+    c = conn()
+    uid = user_or_exit(c, args.username)
+    if not store.load_credential(c, uid, "ICICI"):
+        sys.exit("Save the ICICI keys first: set-account <user> ICICI")
+    token = getpass.getpass("ICICI session token (the apisession value after logging in): ").strip()
+    if not token:
+        sys.exit("No token entered.")
+    store.save_session(c, uid, "ICICI", token)
+    print(f"Saved today's ICICI session for {args.username} (encrypted).")
+
+
 def cmd_set_topic(args):
     c = conn()
     uid = user_or_exit(c, args.username)
@@ -180,11 +194,14 @@ def cmd_import_env(args):
     c = conn()
     uid = user_or_exit(c, args.username)
     saved = []
-    for acct in store.ACCOUNTS:
+    for acct in T212_ACCOUNTS:
         key, secret = values.get(f"T212_{acct}_KEY"), values.get(f"T212_{acct}_SECRET")
         if key and secret:
             store.save_credentials(c, uid, acct, key, secret)
             saved.append(acct)
+    if values.get("ICICI_API_KEY") and values.get("ICICI_API_SECRET"):
+        store.save_credentials(c, uid, "ICICI", values["ICICI_API_KEY"], values["ICICI_API_SECRET"])
+        saved.append("ICICI")
     if values.get("NTFY_TOPIC"):
         store.save_ntfy_topic(c, uid, values["NTFY_TOPIC"])
         saved.append("ntfy topic")
@@ -256,6 +273,7 @@ def main(argv=None):
     for name, fn in (("create-user", cmd_create_user), ("set-password", cmd_set_password),
                      ("reset-password", cmd_reset_password), ("delete-user", cmd_delete_user),
                      ("set-topic", cmd_set_topic), ("test-push", cmd_test_push),
+                     ("set-icici-session", cmd_set_icici_session),
                      ("disable-user", lambda a: cmd_disable(a, True)),
                      ("enable-user", lambda a: cmd_disable(a, False))):
         sp = sub.add_parser(name)

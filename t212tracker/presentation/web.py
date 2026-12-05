@@ -1,5 +1,5 @@
 """Web app: the login page (/login) is the entry point. After logging in, users land on their
-dashboard, whose address is /<username>, and can open Settings for Trading 212 keys and ntfy
+dashboard, whose address is /<username>, and can open Settings for Trading 212 and ICICI Direct keys and ntfy
 notifications. Accounts are created by the server owner with t212-manage; there is no public sign-up.
 
 Run with gunicorn (see deploy/):  gunicorn -w 2 -b 0.0.0.0:80 web:app"""
@@ -12,12 +12,15 @@ from flask import Flask, abort, g, redirect, render_template_string, request, se
 from markupsafe import Markup
 
 from t212tracker.infrastructure import crypto as vault
+from t212tracker.infrastructure import icici as icici_api
 from t212tracker.infrastructure import persistence as store
 from t212tracker.presentation import dashboard
 
 DB = os.getenv("DB_PATH", "tracker.db")
 TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 SECRET_MAX = 512
+ICICI_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=_-]{4,256}$")
+ICICI_LOGIN_WINDOW = 15 * 60  # seconds between pressing "Log in to ICICI" and coming back
 
 app = Flask(__name__)
 app.config.update(
@@ -60,7 +63,8 @@ def csrf_token():
 
 @app.before_request
 def check_csrf():
-    if request.method == "POST":
+    # ICICI may send the login result as a cross-site POST; that route only redirects (see icici_callback)
+    if request.method == "POST" and request.endpoint != "icici_callback":
         expected, sent = session.get("csrf"), request.form.get("csrf", "")
         if not expected or not sent or not secrets.compare_digest(expected, sent):
             abort(400, "Form expired. Go back, reload the page and try again.")
@@ -75,7 +79,8 @@ def security_headers(resp):
     resp.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+        "img-src 'self' data:; frame-ancestors 'none'; form-action 'self' https://api.icicidirect.com; "
+        "base-uri 'none'")  # ICICI: the 'Log in to ICICI' form redirects there
     if request.path != "/healthz":
         resp.headers["Cache-Control"] = "no-store"  # holdings must never sit in a browser or proxy cache
     return resp
@@ -267,6 +272,31 @@ Create one in the Trading 212 app for each account, with portfolio and history r
 <label>API secret <input name="api_secret" type="password" required autocomplete="off" maxlength="{{ max }}"></label>
 <button type="submit">Save account</button></form></div>
 
+<div class="card"><h2>ICICI Direct (India)</h2>
+<p class="note">Holdings are read with ICICI's Breeze API and shown in rupees on their own dashboard tab;
+they are never added to the pound totals. Create an app on ICICI's API portal and set its redirect URL to
+<code>{{ callback }}</code> (use the address you open this site with). The key and secret are stored encrypted.</p>
+{% if icici.connected %}
+<p>Session: <strong>{{ icici.status }}</strong></p>
+<form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<input type="hidden" name="action" value="icici_login"><button class="btn" type="submit">Log in to ICICI</button></form>
+<form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<input type="hidden" name="action" value="remove_account"><input type="hidden" name="account" value="ICICI">
+<button class="btn" type="submit">Remove ICICI</button></form>
+<p class="note">ICICI sessions last one day. Log in each trading day; you get one push when it has run out.
+If the login does not bring you back here, copy the <code>apisession</code> value from the address bar and paste it below.</p>
+<form class="form" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<input type="hidden" name="action" value="icici_token">
+<label>Session token <input name="token" required autocomplete="off" maxlength="256"></label>
+<button type="submit">Save session token</button></form>
+{% else %}
+<form class="form" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<input type="hidden" name="action" value="save_account"><input type="hidden" name="account" value="ICICI">
+<label>App key <input name="api_key" required autocomplete="off" maxlength="{{ max }}"></label>
+<label>Secret key <input name="api_secret" type="password" required autocomplete="off" maxlength="{{ max }}"></label>
+<button type="submit">Save ICICI keys</button></form>
+{% endif %}</div>
+
 <div class="card"><h2>Phone notifications (ntfy)</h2>
 <p class="note">{{ 'A topic is set.' if topic_set else 'No topic set. You will not get alerts.' }}
 Install the free ntfy app, subscribe to a long random topic name (12 to 64 letters, digits, - or _), and enter it here.
@@ -334,7 +364,16 @@ def settings():
                 if acct not in store.ACCOUNTS or not (8 <= len(key) <= SECRET_MAX) or not (8 <= len(secret) <= SECRET_MAX):
                     raise ValueError("Choose an account and enter both the API key and the secret.")
                 store.save_credentials(conn, uid, acct, key, secret)
-                flash(f"{acct} saved. The next poll will use it.")
+                flash("ICICI keys saved. Now press 'Log in to ICICI'." if acct == "ICICI"
+                      else f"{acct} saved. The next poll will use it.")
+            elif action == "icici_login":
+                cred = store.load_credential(conn, uid, "ICICI")
+                if not cred:
+                    raise ValueError("Save your ICICI keys first.")
+                session["icici_login"] = int(time.time())  # the callback only accepts a login started here
+                return redirect(icici_api.login_url(cred[0]))
+            elif action == "icici_token":
+                save_icici_token(conn, uid, request.form.get("token", ""))
             elif action == "remove_account":
                 acct = request.form.get("account", "")
                 if acct not in store.ACCOUNTS:
@@ -362,7 +401,59 @@ def settings():
     topic_set = store.load_ntfy_topic(conn, uid) is not None
     return page("Settings", render_template_string(
         SETTINGS_BODY, msg=flash_pop(), connected=connected, topic_set=topic_set, max=SECRET_MAX,
+        icici=icici_status(conn, uid, connected), callback=url_for("icici_callback", _external=True),
         csrf_token=csrf_token), user=user)
+
+
+def icici_status(conn, uid, connected):
+    if "ICICI" not in connected:
+        return {"connected": False}
+    sess = store.load_session(conn, uid, "ICICI")
+    if not sess:
+        return {"connected": True, "status": "not logged in"}
+    when = time.strftime("%d %b %H:%M", time.localtime(sess[1]))
+    return {"connected": True, "status": f"logged in at {when}"}
+
+
+def save_icici_token(conn, uid, token):
+    """Check the token with ICICI when possible, then store it encrypted. Raises ValueError."""
+    token = (token or "").strip()
+    if not ICICI_TOKEN_RE.match(token):
+        raise ValueError("That does not look like an ICICI session token.")
+    cred = store.load_credential(conn, uid, "ICICI")
+    if not cred:
+        raise ValueError("Save your ICICI keys first.")
+    try:
+        icici_api.check_session(cred[0], token)
+    except icici_api.SessionExpired as e:
+        raise ValueError(str(e)) from None
+    except Exception as e:  # ICICI unreachable: keep the token, the next poll will tell
+        print(f"[user {uid}] ICICI session check skipped: {e}")
+    store.save_session(conn, uid, "ICICI", token)
+    flash("ICICI connected for today. Holdings appear within a minute during Indian market hours.")
+
+
+@app.route("/icici/callback", methods=["GET", "POST"])
+def icici_callback():
+    """Where ICICI sends the browser after its login, with the day's session token (apisession).
+
+    A cross-site POST arrives without the login cookie (SameSite=Lax), so it is turned into a GET
+    to this same address, which does carry the cookie. The token is only accepted from a user who
+    pressed 'Log in to ICICI' in the last few minutes, so a link cannot plant someone else's token."""
+    token = request.values.get("apisession") or request.values.get("API_Session") or ""
+    if request.method == "POST":
+        return redirect(url_for("icici_callback", apisession=token), code=303)
+    user = current_user()
+    if not user:
+        return redirect(url_for("login"))
+    started = session.pop("icici_login", 0)
+    try:
+        if not started or time.time() - started > ICICI_LOGIN_WINDOW:
+            raise ValueError("ICICI login not started from Settings, or it took too long. Press 'Log in to ICICI' again.")
+        save_icici_token(db(), user[0], token)
+    except (ValueError, vault.VaultError) as e:
+        flash(str(e))
+    return redirect(url_for("settings"))
 
 
 @app.errorhandler(404)

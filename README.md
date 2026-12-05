@@ -12,6 +12,7 @@ For each user it provides:
   - **Holdings:** INVEST and ISA holdings in detail.
   - **Trends:** market mood, news about your holdings, and the themes moving markets.
   - **Predict:** an Add / Hold / Trim / Sell call for each holding, with the short reason behind it.
+  - **India ₹** (only if the user connects ICICI Direct): ICICI holdings with their own totals in rupees.
 - **Phone alerts** through [ntfy](https://ntfy.sh): urgent alert when a holding drops 10% in a day,
   a concentration warning when one holding is more than 25% of an account, and an hourly digest.
 - **Their own keys:** each user saves their Trading 212 read-only key and their ntfy topic in
@@ -28,6 +29,7 @@ There is no public sign-up. You create each user's login with a command.
 2. [Deploy on Ubuntu (Oracle Cloud)](#deploy-on-ubuntu-oracle-cloud)
 3. [Trends tab](#trends-tab)
 4. [Predict tab](#predict-tab)
+   - [ICICI Direct (India)](#icici-direct-india)
 5. [Add a user](#add-a-user)
    - [Demo user](#demo-user)
 6. [Operations](#operations)
@@ -77,6 +79,35 @@ A rules-based review of every holding, the way an experienced portfolio manager 
 These are automatic rules on prices and headline wording. They do not know valuations, fundamentals or your tax
 position. This is not financial advice.
 
+## ICICI Direct (India)
+
+Users can also connect an ICICI Direct account. Holdings are read with ICICI's **Breeze API** (read-only:
+the tracker never places orders) and appear on their own **India ₹** tab. Rupees are never converted or
+added to the pound totals on the other tabs. Drop alerts, concentration alerts and the hourly digest cover ICICI
+too, with amounts in ₹.
+
+**One-time setup, per user**
+1. Log in at [api.icicidirect.com](https://api.icicidirect.com) and register an app. Set its **redirect URL** to
+   the tracker's address followed by `/icici/callback`, for example `https://<server>.<tailnet>.ts.net:8443/icici/callback`.
+   Settings shows the exact address. ICICI redirects the browser there, so a private Tailscale address works.
+2. In the tracker, open **Settings → ICICI Direct**, and enter the app key and secret key.
+
+**Every trading day**
+ICICI sessions last one day. Press **Log in to ICICI** in Settings, log in on ICICI's page, and you are sent back
+with the day's session saved (encrypted). If the redirect does not work, copy the `apisession` value from the
+address bar of ICICI's final page and paste it into the *Session token* box. When the session has run out you get
+one push that day, and the hourly digest says so; nothing else breaks.
+
+**What is checked, and when**
+- Equity holdings on NSE (set `ICICI_EXCHANGES=NSE,BSE` to add BSE). Mutual funds, F&O positions and ICICI order
+  history are not included.
+- Only during Indian market hours, 09:15 to 16:00 IST on weekdays, because prices do not move otherwise
+  (`ICICI_MARKET_HOURS_ONLY=0` polls all the time). Exchange holidays are not known, so those days are polled too.
+- The Hourly, Trends and Predict tabs cover the Trading 212 accounts only.
+
+Admin equivalents: `sudo t212-manage set-account alice ICICI` (key and secret) and
+`sudo t212-manage set-icici-session alice` (paste the day's token).
+
 ## Manage users (server admin only)
 
 Users are created and deleted only by someone who can run `sudo` on the server (the admin Oracle/SSH account).
@@ -105,6 +136,7 @@ Until the user changes the temporary password, the website shows only the passwo
 sudo t212-manage set-topic alice          # type the ntfy topic (hidden)
 sudo t212-manage set-account alice ISA    # type the key and secret (hidden)
 sudo t212-manage set-account alice INVEST
+sudo t212-manage set-account alice ICICI  # ICICI Direct app key and secret; see ICICI Direct (India)
 sudo t212-manage test-push alice          # sends a test notification to the phone
 ```
 

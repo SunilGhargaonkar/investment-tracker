@@ -12,6 +12,11 @@ def baseline_since(c, uid, acct, ticker, since):
     ).fetchone()
 
 
+def last_snapshot_ts(c, uid, acct):
+    """Time of the newest snapshot of one account, or None."""
+    return c.execute("SELECT MAX(ts) FROM snaps WHERE user_id=? AND account=?", (uid, acct)).fetchone()[0]
+
+
 def insert_snapshot(c, uid, now, acct, ticker, qty, price, ppl, avg):
     c.execute(
         "INSERT INTO snaps(user_id, ts, account, ticker, qty, price, ppl, avg) VALUES (?,?,?,?,?,?,?,?)",
