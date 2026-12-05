@@ -25,3 +25,9 @@ COOLDOWN = int(os.getenv("ALERT_COOLDOWN_HOURS", "6")) * 3600
 DIGEST_SECONDS = int(os.getenv("DIGEST_HOURS", "1")) * 3600  # how often each user gets the summary push
 NTFY_SERVER = os.getenv("NTFY_SERVER", "https://ntfy.sh")
 SYM = os.getenv("CURRENCY_SYMBOL", "£")
+NEWS_SECONDS = int(os.getenv("NEWS_MINUTES", "10")) * 60  # Trends tab: how often to collect headlines; 0 turns it off
+
+# ICICI Direct (Breeze API)
+ICICI_EXCHANGES = tuple(x.strip().upper() for x in os.getenv("ICICI_EXCHANGES", "NSE").split(",") if x.strip())
+ICICI_MARKET_HOURS_ONLY = os.getenv("ICICI_MARKET_HOURS_ONLY", "1") != "0"  # skip polls when Indian markets are shut
+ICICI_STALE_SECONDS = 6 * 3600  # outside market hours, still poll if the last ICICI snapshot is older than this

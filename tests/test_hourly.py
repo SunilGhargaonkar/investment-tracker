@@ -1,4 +1,5 @@
 """Hourly profit/loss per holding (dashboard.hourly_changes). Offline, temp DB only."""
+import json
 import os
 import sqlite3
 import sys
@@ -102,6 +103,34 @@ class HourlyTests(unittest.TestCase):
         self.assertIn('id="hourly"', page)
         self.assertIn('"2026-11-10"', page)
         self.assertNotIn('http-equiv="refresh"', page)  # a meta refresh would drop the chosen date
+
+    def test_page_has_four_tabs_in_order(self):
+        self.snap(ts("2026-11-10", 10, 30), "NVDA_US_EQ", 1, 100, 1.0)
+        self.snap(ts("2026-11-10", 10, 30), "AIR_US_EQ", 1, 50, 3.0, acct="INVEST")
+        self.snap(ts("2026-11-10", 11, 30), "NVDA_US_EQ", 1, 101, 2.0)
+        self.snap(ts("2026-11-10", 11, 30), "AIR_US_EQ", 1, 51, 4.0, acct="INVEST")
+        page = dashboard.render_page(self.c, UID, ts("2026-11-10", 12))
+        panels = ['id="panel-overview"', 'id="panel-hourly"', 'id="panel-movers"', 'id="panel-holdings"']
+        at = [page.index(p) for p in panels]
+        self.assertEqual(at, sorted(at))
+        overview = page[at[0]:at[1]]
+        self.assertIn("Profit / loss by period", overview)
+        self.assertIn("Total profit / loss over time", overview)
+        self.assertIn('id="hourly"', page[at[1]:at[2]])
+        self.assertIn("Biggest movers", page[at[2]:at[3]])
+        holdings = page[at[3]:]
+        self.assertLess(holdings.index("INVEST holdings"), holdings.index("ISA holdings"))
+        self.assertIn("AAR Corp", page)
+
+    def test_chart_carries_points_for_the_pointer(self):
+        self.snap(ts("2026-11-09", 10, 30), "NVDA_US_EQ", 1, 100, 1.0)
+        self.snap(ts("2026-11-10", 11, 30), "NVDA_US_EQ", 1, 101, 2.5)
+        page = dashboard.render_page(self.c, UID, ts("2026-11-10", 12))
+        start = page.index('class="chart-data">') + len('class="chart-data">')
+        pts = json.loads(page[start:page.index("</script>", start)])
+        self.assertEqual([p[:2] for p in pts], [[ts("2026-11-09", 10, 30), 1.0], [ts("2026-11-10", 11, 30), 2.5]])
+        self.assertTrue(all(len(p) == 4 for p in pts))
+        self.assertIn('class="cursor-line"', page)
 
 
 if __name__ == "__main__":

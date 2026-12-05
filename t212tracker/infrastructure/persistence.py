@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS credentials(
 CREATE TABLE IF NOT EXISTS user_settings(
   user_id INTEGER PRIMARY KEY REFERENCES users(id), ntfy_topic_enc TEXT, updated_ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS login_attempts(ts INTEGER NOT NULL, username TEXT, ip TEXT);
+CREATE TABLE IF NOT EXISTS broker_sessions(
+  user_id INTEGER NOT NULL REFERENCES users(id), account TEXT NOT NULL,
+  token_enc TEXT NOT NULL, created_ts INTEGER NOT NULL, PRIMARY KEY(user_id, account));
 CREATE TABLE IF NOT EXISTS digest_state(user_id INTEGER PRIMARY KEY REFERENCES users(id), last_ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS i_login_ts ON login_attempts(ts);
 CREATE TABLE IF NOT EXISTS snaps(ts INTEGER, account TEXT, ticker TEXT,
@@ -42,6 +45,9 @@ CREATE TABLE IF NOT EXISTS account_summary(ts INTEGER, account TEXT, currency TE
   cash REAL, invested REAL, value REAL, unrealised REAL, user_id INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS summary_snapshots(ts INTEGER, account TEXT, raw TEXT,
   user_id INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS demo_positions(user_id INTEGER NOT NULL REFERENCES users(id), account TEXT NOT NULL,
+  ticker TEXT NOT NULL, qty REAL NOT NULL, avg REAL NOT NULL, source_user_id INTEGER NOT NULL,
+  PRIMARY KEY(user_id, account, ticker));
 """
 
 
@@ -142,7 +148,8 @@ def delete_user(c, user_id):
     """Removes the user and everything stored for them: keys, topic, snapshots, alerts."""
     username = c.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()[0]
     for table in ("snaps", "snaps_hourly", "account_summary", "alerts", "weight_alerts",
-                  "positions_latest", "summary_snapshots", "credentials", "user_settings", "digest_state"):
+                  "positions_latest", "summary_snapshots", "credentials", "user_settings", "digest_state",
+                  "demo_positions", "broker_sessions"):
         if _exists(c, table) and "user_id" in _columns(c, table):
             c.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
     c.execute("DELETE FROM login_attempts WHERE username=?", (username,))
@@ -187,6 +194,35 @@ def save_credentials(c, user_id, account, api_key, api_secret):
 
 def delete_credentials(c, user_id, account):
     c.execute("DELETE FROM credentials WHERE user_id=? AND account=?", (user_id, account))
+    c.execute("DELETE FROM broker_sessions WHERE user_id=? AND account=?", (user_id, account))
+    c.commit()
+
+
+def load_credential(c, user_id, account):
+    """(key, secret) for one account, or None."""
+    row = c.execute("SELECT api_key_enc, api_secret_enc FROM credentials WHERE user_id=? AND account=?",
+                    (user_id, account)).fetchone()
+    return (vault.decrypt(row[0]), vault.decrypt(row[1])) if row else None
+
+
+def save_session(c, user_id, account, token, now=None):
+    """The daily session token of a broker that needs one (ICICI), encrypted like the keys."""
+    c.execute(
+        "INSERT INTO broker_sessions VALUES (?,?,?,?) ON CONFLICT(user_id, account) DO UPDATE SET"
+        " token_enc=excluded.token_enc, created_ts=excluded.created_ts",
+        (user_id, account, vault.encrypt(token), int(now or time.time())))
+    c.commit()
+
+
+def load_session(c, user_id, account):
+    """(token, created_ts), or None if the user has not logged in or the session was cleared."""
+    row = c.execute("SELECT token_enc, created_ts FROM broker_sessions WHERE user_id=? AND account=?",
+                    (user_id, account)).fetchone()
+    return (vault.decrypt(row[0]), row[1]) if row else None
+
+
+def clear_session(c, user_id, account):
+    c.execute("DELETE FROM broker_sessions WHERE user_id=? AND account=?", (user_id, account))
     c.commit()
 
 

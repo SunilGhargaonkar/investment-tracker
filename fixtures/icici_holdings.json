@@ -1,0 +1,9 @@
+{"Success": [
+  {"stock_code": "ICIBAN", "exchange_code": "NSE", "quantity": "10", "average_price": "900.50",
+   "booked_profit_loss": null, "current_market_price": "1,250.00", "change_percentage": "0.85",
+   "answer_flag": "N", "product_type": null, "expiry_date": null, "strike_price": null, "right": null},
+  {"stock_code": "INFTEC", "exchange_code": "NSE", "quantity": "4", "average_price": "1800",
+   "current_market_price": "1650.25"},
+  {"stock_code": "SOLDOUT", "exchange_code": "NSE", "quantity": "0", "average_price": "100",
+   "current_market_price": "120"}
+], "Status": 200, "Error": null}
