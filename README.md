@@ -4,8 +4,14 @@ A small web app that watches your Trading 212 ISA and Invest accounts, keeps a h
 every holding's profit and loss, and sends alerts to your phone.
 
 For each user it provides:
-- **Dashboard** after login: profit/loss per holding and per period, a total P&L chart,
-  biggest movers, and an hourly view where you pick a day from a calendar.
+- **Dashboard** after login, in six tabs:
+  - **Overview:** total profit/loss, profit/loss by period, and a chart of total P&L over time.
+    Move the mouse over the chart to see the date, the total and how much it changed that day.
+  - **Hourly:** each holding hour by hour, for a day picked from a calendar.
+  - **Biggest movers:** gains and losses per holding since purchase.
+  - **Holdings:** INVEST and ISA holdings in detail.
+  - **Trends:** market mood, news about your holdings, and the themes moving markets.
+  - **Predict:** an Add / Hold / Trim / Sell call for each holding, with the short reason behind it.
 - **Phone alerts** through [ntfy](https://ntfy.sh): urgent alert when a holding drops 10% in a day,
   a concentration warning when one holding is more than 25% of an account, and an hourly digest.
 - **Their own keys:** each user saves their Trading 212 read-only key and their ntfy topic in
@@ -20,15 +26,56 @@ There is no public sign-up. You create each user's login with a command.
 ## Contents
 1. [Security model](#security-model)
 2. [Deploy on Ubuntu (Oracle Cloud)](#deploy-on-ubuntu-oracle-cloud)
-3. [Add a user](#add-a-user)
-4. [Operations](#operations)
-5. [Run it on your own computer](#run-it-on-your-own-computer)
-6. [Settings reference](#settings-reference)
-7. [Trade history and analytics (owner only)](#trade-history-and-analytics-owner-only)
-8. [Tests](#tests)
+3. [Trends tab](#trends-tab)
+4. [Predict tab](#predict-tab)
+5. [Add a user](#add-a-user)
+   - [Demo user](#demo-user)
+6. [Operations](#operations)
+7. [Run it on your own computer](#run-it-on-your-own-computer)
+8. [Settings reference](#settings-reference)
+9. [Trade history and analytics (owner only)](#trade-history-and-analytics-owner-only)
+10. [Tests](#tests)
 
 ---
 
+
+## Trends tab
+
+What is happening in markets and the economy that could make people buy or sell:
+
+- **Market mood:** S&P 500, Nasdaq, FTSE 100, VIX (fear gauge), US 10-year yield, gold, Brent oil, GBP/USD and
+  Bitcoin, with a one-line read of the day (risk-off, risk-on, calm or mixed).
+- **Your holdings in the news:** your biggest movers with recent headlines, and whether each moved with the
+  market or on its own news.
+- **Themes moving markets:** for example war, interest rates, inflation, tariffs, oil, AI, regulation and earnings,
+  with how markets usually react and which of your holdings are exposed.
+
+News and market levels refresh every 10 minutes from free public sources (Google News, CNBC, BBC, MarketWatch,
+the Federal Reserve and Yahoo Finance); no API keys are needed. To fetch now: `sudo t212-manage refresh-news`.
+To change how often, set `NEWS_MINUTES` in `/etc/t212-tracker/app.env` (`0` turns it off).
+
+Headlines are grouped automatically by keywords. The notes on how markets usually react are general patterns,
+not advice to buy or sell.
+
+## Predict tab
+
+A rules-based review of every holding, the way an experienced portfolio manager would go through a book:
+
+- **Analyst view:** an overall stance for the day (defensive, neutral or constructive), plus warnings when a few
+  holdings or one sector (for example AI) carry most of the money.
+- **A call per holding:** Add, Hold, Trim or Sell, with a one-line *Why*, a confidence level and all the signals
+  behind it. The rules, in order:
+  1. Risk first: no single stock above 15% of the portfolio (index funds may be larger).
+  2. Trend: add to holdings above their 20- and 50-day average prices; don't chase a stock that jumped in a few days.
+  3. News: upbeat or downbeat headlines about the company and hot market themes it is exposed to.
+  4. Discipline: bank part of a gain above +150% once momentum fades; review a loss beyond -30% that is still falling.
+
+  A Sell needs evidence about the company itself (downbeat news about it, or a deep loss still falling), not just a
+  falling price or gloomy market themes; index funds are never sold.
+  Calls need at least 20 trading days of prices recorded by the tracker.
+
+These are automatic rules on prices and headline wording. They do not know valuations, fundamentals or your tax
+position. This is not financial advice.
 
 ## Manage users (server admin only)
 
@@ -79,6 +126,25 @@ sudo t212-manage list-users                       # who exists, which accounts a
 sudo t212-manage set-password alice               # set a password yourself (typed hidden)
 sudo t212-manage disable-user alice               # blocks login and polling; enable-user reverses it
 sudo t212-manage import-env alice /path/to/.env   # move keys from an old .env into the encrypted store
+```
+
+### Demo user
+
+For showing the app without showing a real portfolio, create a demo user:
+```
+sudo t212-manage create-demo-user demo --from alice
+```
+The demo gets its own made-up holdings (a mix of well-known and smaller stocks), quantities and buy prices.
+Only market prices are taken from `alice`'s tracking, so its dashboard moves live with the market, while nothing
+about `alice`'s portfolio appears on it. It needs no Trading 212 keys. Log in as `demo` with the temporary
+password, choose a password, and the dashboard is ready. Remove it with `sudo t212-manage delete-user demo`.
+
+By default the demo holds 23 stocks across ISA and Invest and shows £58,493 profit on £32,500 invested on the day
+it is created; after that it moves with the market. Its past history exaggerates real price moves so the chart
+shows clear ups and downs, and its dashboard carries a "Demo account" notice. To choose other figures, or to rebuild an existing demo while
+keeping its login:
+```
+sudo t212-manage create-demo-user demo --from alice --invested 20000 --profit 15000 --replace
 ```
 
 ## Operations

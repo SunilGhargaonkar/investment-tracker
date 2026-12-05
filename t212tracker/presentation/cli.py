@@ -13,7 +13,10 @@ and check notifications. Run on the server as the service user.
     python -m t212tracker.presentation.cli import-env alice .env    # move keys already in .env into the database
     python -m t212tracker.presentation.cli set-password alice       # owner sets a password for the user
     python -m t212tracker.presentation.cli disable-user alice | enable-user alice
-    python -m t212tracker.presentation.cli list-users"""
+    python -m t212tracker.presentation.cli list-users
+    python -m t212tracker.presentation.cli refresh-news             # collect Trends tab headlines now
+    python -m t212tracker.presentation.cli create-demo-user demo --from alice   # demo portfolio priced from alice's tracking
+                                       [--invested 32500 --profit 58493] [--replace: rebuild, keep the login]"""
 import argparse
 import getpass
 import os
@@ -209,6 +212,32 @@ def cmd_list_users(_args):
         print(f"{uid:<4}{name:<20}{'disabled' if dis else 'active':<10}{accts or '-':<16}{'yes' if topic else 'no'}")
 
 
+def cmd_create_demo_user(args):
+    from t212tracker.application import demo
+    c = conn()
+    source = user_or_exit(c, args.source)
+    try:
+        uid, holdings = demo.create(c, args.username, source, args.invested, args.profit, args.replace)
+    except ValueError as e:
+        sys.exit(str(e))
+    done = "Rebuilt the portfolio of" if args.replace else "Created"
+    print(f"{done} demo user {args.username} (id {uid}) with {len(holdings)} holdings,"
+          f" {args.invested:,.0f} invested and {args.profit:+,.0f} profit at today's prices:")
+    for sym, acct, qty in holdings:
+        print(f"  {acct:<7}{sym:<8}{qty}")
+    print(f"Only prices come from {args.source}; quantities and buy prices are made up.")
+    if not args.replace:
+        print(f"Temporary password: {store.DEFAULT_PASSWORD}  (changed at first login)")
+
+
+def cmd_refresh_news(_args):
+    from t212tracker.application import news
+    c = conn()
+    failed = news.refresh(c)
+    n = c.execute("SELECT COUNT(*) FROM news").fetchone()[0]
+    print(f"News refreshed: {n} headlines stored." + (f" Skipped: {', '.join(failed)}" if failed else ""))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -216,6 +245,14 @@ def main(argv=None):
     g.add_argument("--write", action="store_true", help="write to MASTER_KEY_FILE instead of printing")
     g.add_argument("--force", action="store_true", help="overwrite an existing key file (loses access to stored secrets)")
     sub.add_parser("init-db")
+    dm = sub.add_parser("create-demo-user", help="a made-up portfolio for demos, priced from another user's tracking")
+    dm.add_argument("username")
+    dm.add_argument("--from", dest="source", required=True, help="user whose tracked prices the demo follows")
+    dm.add_argument("--invested", type=float, default=32500, help="what the demo holdings cost, in GBP (default 32500)")
+    dm.add_argument("--profit", type=float, default=58493, help="their profit/loss today, in GBP (default 58493)")
+    dm.add_argument("--replace", action="store_true", help="rebuild an existing demo user's holdings, keeping its login")
+    dm.set_defaults(fn=cmd_create_demo_user)
+    sub.add_parser("refresh-news", help="collect headlines and market levels for the Trends tab now").set_defaults(fn=cmd_refresh_news)
     for name, fn in (("create-user", cmd_create_user), ("set-password", cmd_set_password),
                      ("reset-password", cmd_reset_password), ("delete-user", cmd_delete_user),
                      ("set-topic", cmd_set_topic), ("test-push", cmd_test_push),

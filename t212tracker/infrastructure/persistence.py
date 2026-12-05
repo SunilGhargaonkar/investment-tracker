@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS account_summary(ts INTEGER, account TEXT, currency TE
   cash REAL, invested REAL, value REAL, unrealised REAL, user_id INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS summary_snapshots(ts INTEGER, account TEXT, raw TEXT,
   user_id INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS demo_positions(user_id INTEGER NOT NULL REFERENCES users(id), account TEXT NOT NULL,
+  ticker TEXT NOT NULL, qty REAL NOT NULL, avg REAL NOT NULL, source_user_id INTEGER NOT NULL,
+  PRIMARY KEY(user_id, account, ticker));
 """
 
 
@@ -142,7 +145,8 @@ def delete_user(c, user_id):
     """Removes the user and everything stored for them: keys, topic, snapshots, alerts."""
     username = c.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()[0]
     for table in ("snaps", "snaps_hourly", "account_summary", "alerts", "weight_alerts",
-                  "positions_latest", "summary_snapshots", "credentials", "user_settings", "digest_state"):
+                  "positions_latest", "summary_snapshots", "credentials", "user_settings", "digest_state",
+                  "demo_positions"):
         if _exists(c, table) and "user_id" in _columns(c, table):
             c.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
     c.execute("DELETE FROM login_attempts WHERE username=?", (username,))

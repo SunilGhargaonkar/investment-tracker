@@ -217,9 +217,10 @@ _page_cache = {}  # user id -> (latest snapshot time, html); each process keeps 
 
 def cached_page(conn, uid):
     """Rendering reads all of a user's history, so reuse the page until the tracker writes new data."""
-    latest = conn.execute("SELECT MAX(ts) FROM snaps WHERE user_id=?", (uid,)).fetchone()[0]
+    newest = conn.execute("SELECT MAX(ts) FROM snaps WHERE user_id=?", (uid,)).fetchone()[0]
+    latest = (newest, dashboard.news_version(conn))  # new headlines (Trends tab) also need a fresh page
     hit = _page_cache.get(uid)
-    if hit and hit[0] == latest and latest is not None:
+    if hit and hit[0] == latest and newest is not None:
         return hit[1]
     html = dashboard.render_page(conn, uid)
     if html is not None:
