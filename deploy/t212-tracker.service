@@ -1,0 +1,22 @@
+[Unit]
+Description=Trading 212 tracker (polls every user's accounts)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=t212
+Group=t212
+WorkingDirectory=/opt/t212-tracker
+EnvironmentFile=/etc/t212-tracker/app.env
+ExecStart=/opt/t212-tracker/.venv/bin/python -m t212tracker.presentation.worker
+Restart=always
+RestartSec=10
+# hardening: the tracker only needs its data directory and the network
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/t212-tracker
+
+[Install]
+WantedBy=multi-user.target

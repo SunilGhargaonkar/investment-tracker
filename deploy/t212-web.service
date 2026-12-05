@@ -1,0 +1,24 @@
+[Unit]
+Description=Trading 212 tracker web dashboard (HTTP on port 80)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=t212
+Group=t212
+WorkingDirectory=/var/lib/t212-tracker
+EnvironmentFile=/etc/t212-tracker/app.env
+# port 80 without running as root: the capability is granted to this one service only
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# threads: an idle browser connection must not block a worker; no control socket: the code directory is read-only
+ExecStart=/opt/t212-tracker/.venv/bin/gunicorn --chdir /opt/t212-tracker --workers 2 --worker-class gthread --threads 8 --timeout 120 --no-control-socket --bind 0.0.0.0:80 --access-logfile - t212tracker.presentation.web:app
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/t212-tracker
+
+[Install]
+WantedBy=multi-user.target
